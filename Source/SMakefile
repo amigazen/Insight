@@ -8,22 +8,28 @@
 
 # Program names
 GURU_PROGRAM = Insight 
+UNITTEST_PROGRAM = unittest/TestAlert
 
 # Source files
-GURU_SRCS = insight.c error_codes.c
+GURU_SRCS = insight.c error_codes.c persistent_memory.c insight_boot.c
+GURU_ASMS = insight_trap.a insight_bootmod.a
 
 # Object files
-GURU_OBJS = insight.o error_codes.o
+GURU_OBJS = insight.o error_codes.o persistent_memory.o insight_boot.o insight_trap.o insight_bootmod.o
 
 # Debug object files
-GURU_DEBUG_OBJS = insight_debug.o error_codes_debug.o
+GURU_DEBUG_OBJS = insight_debug.o error_codes_debug.o persistent_memory_debug.o insight_boot_debug.o insight_trap.o insight_bootmod.o
 
 # Compiler and linker
 CC = sc
 LINK = slink
 
 # Default target
-all: $(GURU_PROGRAM)
+all: $(GURU_PROGRAM) $(UNITTEST_PROGRAM)
+# Create the UnitTest executable
+$(UNITTEST_PROGRAM): unittest/TestAlert.o
+	$(LINK) FROM sc:lib/c.o unittest/TestAlert.o TO $(UNITTEST_PROGRAM) LIB sc:lib/sc.lib lib:small.lib BATCH
+
 
 # Debug target with extensive output
 debug: $(GURU_PROGRAM)_debug
@@ -45,9 +51,26 @@ $(GURU_PROGRAM)_debug: $(GURU_DEBUG_OBJS)
 error_codes.o: error_codes.c
 	$(CC) error_codes.c OBJNAME=error_codes.o IDIR=include:
 
+persistent_memory.o: persistent_memory.c
+	$(CC) persistent_memory.c OBJNAME=persistent_memory.o IDIR=include:
+
 # Compile Insight files
 insight.o: insight.c
 	$(CC) insight.c OBJNAME=insight.o IDIR=include:
+
+insight_boot.o: insight_boot.c
+	$(CC) insight_boot.c OBJNAME=insight_boot.o IDIR=include:
+
+# Assembly modules (trap handler, reset-proof startup module)
+insight_trap.o: insight_trap.a
+	asm -iINCLUDE: -oinsight_trap.o insight_trap.a
+
+insight_bootmod.o: insight_bootmod.a
+	asm -iINCLUDE: -oinsight_bootmod.o insight_bootmod.a
+
+# Compile UnitTest
+unittest.o: unittest.c
+	$(CC) unittest/TestAlert.c OBJNAME=unittest/TestAlert.o IDIR=include:
 
 # Compile debug versions with extensive debug output
 main_debug.o: main.c
@@ -59,9 +82,15 @@ error_codes_debug.o: error_codes.c
 insight_debug.o: insight.c
 	$(CC) insight.c OBJNAME=insight_debug.o IDIR=include: DEFINE=DEBUG DEFINE=VERBOSE_DEBUG
 
+insight_boot_debug.o: insight_boot.c
+	$(CC) insight_boot.c OBJNAME=insight_boot_debug.o IDIR=include: DEFINE=DEBUG DEFINE=VERBOSE_DEBUG
+
+persistent_memory_debug.o: persistent_memory.c
+	$(CC) persistent_memory.c OBJNAME=persistent_memory_debug.o IDIR=include: DEFINE=DEBUG DEFINE=VERBOSE_DEBUG
+
 # Clean target
 clean:
-	Delete $(GURU_OBJS) $(GURU_PROGRAM) $(GURU_DEBUG_OBJS) $(GURU_PROGRAM)_debug error_codes.o error_codes_debug.o
+	Delete $(GURU_OBJS) $(GURU_PROGRAM) $(GURU_DEBUG_OBJS) $(GURU_PROGRAM)_debug error_codes.o error_codes_debug.o unittest/TestAlert.o $(UNITTEST_PROGRAM)
 
 # Install target
 install:
@@ -70,8 +99,12 @@ install:
 
 # Dependencies
 error_codes.o: error_codes.c error_codes.h
-insight.o: insight.c error_codes.h
+insight.o: insight.c error_codes.h persistent_memory.h insight_boot.h
+insight_boot.o: insight_boot.c insight_boot.h
+persistent_memory.o: persistent_memory.c persistent_memory.h
 
 # Debug dependencies
 error_codes_debug.o: error_codes.c error_codes.h
-insight_debug.o: insight.c error_codes.h
+insight_debug.o: insight.c error_codes.h persistent_memory.h insight_boot.h
+insight_boot_debug.o: insight_boot.c insight_boot.h
+persistent_memory_debug.o: persistent_memory.c persistent_memory.h

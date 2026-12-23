@@ -1,0 +1,213 @@
+*
+* insight_trap.a - Insight CPU exception handler (ALERTPATCH)
+*
+* Installed as SysBase->TaskTrapCode (and in every task still using the
+* old default), like NewAlertHook 40.4's ExceptCode. Exec calls it in
+* supervisor mode with the trap number on the stack, followed by the CPU's
+* exception frame.
+*
+* Instead of the system's "Software Error - Task held" requester and the
+* red guru, the faulting task is sent back to user mode at
+* InsightTrapResume, which calls Alert($8000000n) from the task itself, so
+* Insight's patched Alert() can show its requester while the task sleeps.
+* The faulting PC and, for bus/address errors, the fault address are kept
+* in gTrapRecords for the requester (SegTracker hunk/offset).
+*
+* Anything not clearly safe is passed on unchanged to the previous trap
+* code: traps other than 2-8/10/11 (trace and TRAP #n belong to debuggers),
+* faults in supervisor mode, tasks in Forbid()/Disable(), the resident and
+* input.device tasks, and frames of unexpected size.
+*
+* The faulting instruction is never resumed, so the exception frame is
+* simply dropped. Its size is taken from SysBase->SysStkUpper: a fault from
+* user mode starts on an empty supervisor stack, so frame size = top of
+* stack - frame start. That covers every CPU's frame formats, and on the
+* 68000 tells whether a bus/address error frame still has its 8 extra bytes.
+*
+
+        section text,code
+
+        xdef    _InsightTrapHandler
+        xdef    _InsightTrapResume
+        xdef    _InsightTrapResumeEnd
+
+        xref    _gTrapOldCode
+        xref    _gTrapEnabled
+        xref    _gTrapExcludeA
+        xref    _gTrapExcludeB
+        xref    _gTrapRecords
+        xref    _gTrapNextRecord
+
+* ExecBase offsets (exec/execbase.i)
+EB_SysStkUpper  equ     54
+EB_ThisTask     equ     276
+EB_IDNestCnt    equ     294
+EB_TDNestCnt    equ     295
+EB_AttnFlags    equ     296
+
+_LVOAlert       equ     -108
+_LVOWait        equ     -318
+
+* struct InsightTrapRecord (insight_boot.h)
+TR_Task         equ     0
+TR_Trap         equ     4
+TR_PC           equ     8
+TR_Fault        equ     12
+TR_SIZEOF       equ     16
+TRAP_RECORDS    equ     8               ; power of two
+
+SAVEDREGS       equ     32              ; d0-d3/a0-a2/a6
+
+        cnop    0,4
+_InsightTrapHandler:
+        movem.l d0-d3/a0-a2/a6,-(sp)
+        move.l  $4,a6
+        tst.l   _gTrapEnabled
+        beq     itChain
+
+        move.l  SAVEDREGS(sp),d0        ; trap number
+        cmp.l   #2,d0
+        bcs     itChain
+        cmp.l   #11,d0
+        bhi     itChain
+        cmp.l   #9,d0                   ; trace
+        beq     itChain
+
+        move.l  EB_ThisTask(a6),a2
+        cmp.l   _gTrapExcludeA,a2
+        beq     itChain
+        cmp.l   _gTrapExcludeB,a2
+        beq     itChain
+        tst.b   EB_IDNestCnt(a6)        ; >= 0: task had Disable()d
+        bpl     itChain
+        tst.b   EB_TDNestCnt(a6)        ; >= 0: task had Forbid()den
+        bpl     itChain
+
+        lea     SAVEDREGS+4(sp),a0      ; exception frame
+        move.l  EB_SysStkUpper(a6),d1
+        sub.l   a0,d1                   ; frame size
+        cmp.l   #6,d1
+        bcs     itChain
+        cmp.l   #92,d1
+        bhi     itChain
+        btst    #0,d1
+        bne     itChain
+
+        moveq   #0,d2                   ; fault address, 0 = unknown
+        move.l  a0,a1                   ; a1 -> SR.w, PC.l
+        btst    #0,EB_AttnFlags+1(a6)   ; AFB_68010: 68010 or better
+        bne.s   itFrame010
+
+* 68000: 6-byte frame, or 14 for bus/address error (status, address, IR first)
+        cmp.l   #14,d1
+        bne.s   itFrame000
+        move.l  2(a0),d2
+        addq.l  #8,a1
+        bra.s   itGotFrame
+itFrame000:
+        cmp.l   #6,d1
+        bne     itChain
+        bra.s   itGotFrame
+
+* 68010+: the format nibble says where a bus/address error keeps the address
+itFrame010:
+        cmp.l   #3,d0
+        bhi.s   itGotFrame
+        moveq   #0,d3
+        move.b  6(a0),d3
+        lsr.b   #4,d3
+        cmp.b   #$2,d3                  ; 040/060 address error
+        beq.s   itFault8
+        cmp.b   #$4,d3                  ; 060 access fault
+        beq.s   itFault8
+        cmp.b   #$8,d3                  ; 010 bus fault
+        beq.s   itFault8
+        cmp.b   #$7,d3                  ; 040 access error
+        beq.s   itFault20
+        cmp.b   #$A,d3                  ; 020/030 short bus fault
+        beq.s   itFault16
+        cmp.b   #$B,d3                  ; 020/030 long bus fault
+        bne.s   itGotFrame
+itFault16:
+        move.l  16(a0),d2
+        bra.s   itGotFrame
+itFault20:
+        move.l  20(a0),d2
+        bra.s   itGotFrame
+itFault8:
+        move.l  8(a0),d2
+
+itGotFrame:
+        move.w  (a1),d3                 ; SR at the fault
+        btst    #13,d3                  ; supervisor mode: not a task fault
+        bne     itChain
+        move.l  2(a1),a1                ; PC at the fault
+        cmp.l   #_InsightTrapResume,a1
+        bcs.s   itNotResume
+        cmp.l   #_InsightTrapResumeEnd,a1
+        bcs     itChain                 ; resume code faulted: stack unusable
+itNotResume:
+
+* Record slot: this task's old one, else the next in turn
+        lea     _gTrapRecords,a0
+        moveq   #TRAP_RECORDS-1,d1
+itFindSlot:
+        cmp.l   TR_Task(a0),a2
+        beq.s   itSlot
+        lea     TR_SIZEOF(a0),a0
+        dbf     d1,itFindSlot
+        move.l  _gTrapNextRecord,d1
+        addq.l  #1,_gTrapNextRecord
+        and.l   #TRAP_RECORDS-1,d1
+        lsl.l   #4,d1                   ; * TR_SIZEOF
+        lea     _gTrapRecords,a0
+        add.l   d1,a0
+itSlot:
+        move.l  a2,TR_Task(a0)
+        move.l  d0,TR_Trap(a0)
+        move.l  a1,TR_PC(a0)
+        move.l  d2,TR_Fault(a0)
+
+* New frame at the top of the supervisor stack: user mode, no trace, IPL 0
+        and.w   #$00FF,d3
+        move.l  EB_SysStkUpper(a6),a0
+        btst    #0,EB_AttnFlags+1(a6)
+        beq.s   itNew000
+        subq.l  #8,a0
+        move.w  d0,d1                   ; format 0, vector offset
+        lsl.w   #2,d1
+        and.w   #$0FFF,d1
+        move.w  d1,6(a0)
+        bra.s   itNewCommon
+itNew000:
+        subq.l  #6,a0
+itNewCommon:
+        move.w  d3,(a0)
+        move.l  #_InsightTrapResume,2(a0)
+
+        move.l  d0,d7                   ; Alert() code for the resume stub:
+        bset    #31,d7                  ; dead-end CPU alert, as exec raises it
+
+        move.l  a0,SAVEDREGS(sp)        ; new frame address over the trap number
+        movem.l (sp)+,d0-d3/a0-a2/a6
+        move.l  (sp),sp
+        rte
+
+itChain:
+        movem.l (sp)+,d0-d3/a0-a2/a6
+        move.l  _gTrapOldCode,-(sp)     ; stack as on entry: trap number, frame
+        rts
+
+* User mode, on the faulting task's own stack, D7 = alert code.
+* A dead-end Alert() does not return; if it ever does, the task just sleeps.
+        cnop    0,4
+_InsightTrapResume:
+        move.l  $4,a6
+        jsr     _LVOAlert(a6)
+itHold:
+        moveq   #0,d0
+        jsr     _LVOWait(a6)
+        bra.s   itHold
+_InsightTrapResumeEnd:
+
+        end

@@ -33,11 +33,61 @@
  */
 
  #include <exec/types.h>
- #include <stdio.h>
- #include <stdlib.h>
- #include <string.h>
+ #include <exec/memory.h>
  #include <proto/dos.h>
+ #include <proto/exec.h>
+ #include <proto/utility.h>
  #include "error_codes.h"
+
+ ULONG InsightStrLen(CONST_STRPTR s)
+ {
+     ULONG len;
+
+     len = 0;
+     if (s != NULL) {
+         while (s[len] != '\0') {
+             len++;
+         }
+     }
+
+     return len;
+ }
+
+ VOID InsightZeroMem(APTR ptr, ULONG size)
+ {
+     UBYTE *b;
+     ULONG i;
+
+     if (ptr == NULL || size == 0UL) {
+         return;
+     }
+
+     b = (UBYTE *)ptr;
+     i = 0;
+     while (i < size) {
+         b[i] = 0;
+         i++;
+     }
+ }
+
+ /* Exec memory helpers (no libc malloc/free) */
+ static STRPTR InsightDupString(STRPTR src)
+ {
+     ULONG len;
+     STRPTR dst;
+
+     if (src == NULL) {
+         return NULL;
+     }
+
+     len = InsightStrLen(src) + 1;
+     dst = (STRPTR)AllocMem(len, MEMF_ANY);
+     if (dst != NULL) {
+         CopyMem(src, dst, len);
+     }
+
+     return dst;
+ }
  
   /* Consolidated error lookup table */
   struct ErrorInfo errorTable[] = {
@@ -187,7 +237,7 @@
      { 0x00000083, "Memory write protection", "A write to a read-only memory region was attempted; debug for buffer overflows into code space." },
      { 0x00000084, "Memory read protection", "A read from a no-read memory region was attempted." },
      { 0x00000085, "Memory execute protection", "An attempt to execute code from a non-executable memory region occurred; this is a common security violation." },
-     { 0x00000086, "Memory supervisor protection", "A user-mode program tried to access a memory region reserved for the OS kernel." },
+     { 0x00000086, "Memory supervisor protection", "A user-mode program tried to access a memory region reserved for the kernel." },
      { 0x00000087, "Memory user protection", "A kernel-mode program tried to access a memory region reserved for user-mode programs." },
      { 0x00000088, "Memory stack protection", "This can be caused by a stack overflow or an attempt to execute code on the stack." },
      { 0x00000089, "Memory heap protection", "This can be caused by a heap buffer overflow or a `use-after-free` defect." },
@@ -338,7 +388,7 @@
      { 0x0000010A, "System deadlock", "Two or more tasks are blocked, each waiting for a resource held by the other." },
      { 0x0000010B, "System livelock", "Tasks are repeatedly changing state in response to each other without making progress." },
      { 0x0000010C, "System race condition", "The outcome of an operation depends on unpredictable timing; debug for concurrency defects." },
-     { 0x0000010D, "System corruption", "A severe defect, such as a buffer overflow or wild pointer, corrupted the OS's internal data structures." },
+     { 0x0000010D, "System corruption", "A severe defect, such as a buffer overflow or wild pointer, corrupted the Amiga's internal data structures." },
      { 0x0000010E, "System instability", "The system is behaving erratically; this can precede a crash or hang." },
      { 0x0000010F, "System unknown", "This is a catch-all for severe, unclassified failures; use a debugger." },
      
@@ -404,7 +454,6 @@
      { 0x04010003, "Item plane allocation failed", "A lack of memory or an excessive number of menu items caused this failure." },
      { 0x04010004, "Sub allocation failed", "This is a generic memory allocation failure within Intuition." },
      { 0x04010005, "Plane allocation failed", "Insufficient graphics memory is the likely cause." },
-     { 0x04010006, "Item box top < RelZero", "A menu item's top coordinate is invalid; check the item's bounding box coordinates." },
      { 0x04010007, "OpenScreen operation failed", "A memory allocation failure or an invalid screen mode caused this to fail." },
      { 0x04010008, "OpenScreen raster allocation failed", "This is a memory allocation failure for the screen's main drawing area." },
      { 0x04000009, "Open system screen failed", "An attempt was made to open an invalid system screen; check screen mode settings." },
@@ -607,7 +656,7 @@
      { 0x3e00000F, "MMU message hook released by wrong caller", "A caller other than the one that installed it tried to release the message hook." },
      { 0x3e000013, "MMU CheckMMU failed", "LibInit CheckMMU failed and could not repair the modified test page; MMU hardware or driver defect." },
      { 0x3e000014, "MMU bad DMA transfer", "Bad DMA transfer initiated; destination not available or write-protected." },
-     { 0x3e000015, "MMU Os function after table setup", "An OS function that redefines the memory layout was called after MMU table setup." },
+     { 0x3e000015, "MMU Os function after table setup", "A function that redefines the memory layout was called after MMU table setup." },
      { 0x3e000016, "MMU no RemapSize-aligned memory", "While allocating page table memory, the library found free memory not aligned to RemapSize()." },
      { 0x3e000017, "MMU AddMemList failed", "AddMemList() failed due to out-of-memory while rebuilding MMU tables." },
      { 0x3e000018, "MMU AddConfigDev failed", "AddConfigDev() failed due to out-of-memory while mapping in new hardware." },
@@ -746,15 +795,390 @@
   
   /* Number of entries in the error table */
   const ULONG ERROR_TABLE_SIZE = sizeof(errorTable) / sizeof(struct ErrorInfo);
+
+  /* Composite alert decode (NDK exec/alerts.i layout, AlertFF masks) */
+  #define AT_DEADEND          0x80000000UL
+  #define COMP_MASK_GENERAL   0x00FF0000UL
+  #define COMP_MASK_OBJECT    0x0000FFFFUL
+  #define COMP_MASK_SUBSYS    0xFF000000UL
+
+  struct AlertPartEntry {
+      ULONG code;
+      const char *text;
+  };
+
+  static const struct AlertPartEntry compositeGeneral[] = {
+      { 0x00010000UL, "Not enough memory" },
+      { 0x00020000UL, "Library initialization failed" },
+      { 0x00030000UL, "OpenLibrary error" },
+      { 0x00040000UL, "OpenDevice error" },
+      { 0x00050000UL, "OpenResource error" },
+      { 0x00060000UL, "I/O error" },
+      { 0x00070000UL, "AllocSignal failed" },
+      { 0x00080000UL, "Bad parameters" },
+      { 0x00090000UL, "CloseLibrary error" },
+      { 0x000A0000UL, "CloseDevice error" },
+      { 0x000B0000UL, "Process creation failed" },
+      { 0, NULL }
+  };
+
+  static const struct AlertPartEntry compositeObject[] = {
+      { 0x00008001UL, "exec.library" },
+      { 0x00008002UL, "graphics.library" },
+      { 0x00008003UL, "layers.library" },
+      { 0x00008004UL, "intuition.library" },
+      { 0x00008005UL, "math*.library" },
+      { 0x00008007UL, "dos.library" },
+      { 0x00008008UL, "ram.library" },
+      { 0x00008009UL, "icon.library" },
+      { 0x0000800AUL, "expansion.library" },
+      { 0x0000800BUL, "diskfont.library" },
+      { 0x0000800CUL, "utility.library" },
+      { 0x0000800DUL, "keymap.library" },
+      { 0x00008010UL, "audio.device" },
+      { 0x00008011UL, "console.device" },
+      { 0x00008012UL, "gameport.device" },
+      { 0x00008013UL, "keyboard.device" },
+      { 0x00008014UL, "trackdisk.device" },
+      { 0x00008015UL, "timer.device" },
+      { 0x00008020UL, "cia.resource" },
+      { 0x00008021UL, "disk.resource" },
+      { 0x00008022UL, "misc.resource" },
+      { 0x00008030UL, "bootstrap" },
+      { 0x00008031UL, "workbench" },
+      { 0x00008032UL, "diskcopy" },
+      { 0x00008033UL, "gadtools.library" },
+      { 0x00008035UL, "unknown component" },
+      { 0, NULL }
+  };
+
+  static const struct AlertPartEntry compositeSubsystem[] = {
+      { 0x01000000UL, "exec.library" },
+      { 0x02000000UL, "graphics.library" },
+      { 0x03000000UL, "layers.library" },
+      { 0x04000000UL, "intuition.library" },
+      { 0x05000000UL, "math*.library" },
+      { 0x07000000UL, "dos.library" },
+      { 0x08000000UL, "ram.library" },
+      { 0x09000000UL, "icon.library" },
+      { 0x0A000000UL, "expansion.library" },
+      { 0x0B000000UL, "diskfont.library" },
+      { 0x0C000000UL, "utility.library" },
+      { 0x10000000UL, "audio.device" },
+      { 0x11000000UL, "console.device" },
+      { 0x12000000UL, "gameport.device" },
+      { 0x13000000UL, "keyboard.device" },
+      { 0x14000000UL, "trackdisk.device" },
+      { 0x15000000UL, "timer.device" },
+      { 0x20000000UL, "cia.resource" },
+      { 0x21000000UL, "disk.resource" },
+      { 0x22000000UL, "misc.resource" },
+      { 0x30000000UL, "bootstrap" },
+      { 0x31000000UL, "workbench" },
+      { 0x32000000UL, "diskcopy" },
+      { 0x33000000UL, "gadtools.library" },
+      { 0x3E000000UL, "mmu.library" },
+      { 0, NULL }
+  };
+
+  static const char *LookupAlertPart(ULONG value, const struct AlertPartEntry *table)
+  {
+      int i;
+
+      if (table == NULL) {
+          return NULL;
+      }
+
+      for (i = 0; table[i].text != NULL; i++) {
+          if (table[i].code == value) {
+              return table[i].text;
+          }
+      }
+
+      return NULL;
+  }
+
+  static const char *LookupRomSubsystemName(ULONG errorCode)
+  {
+      ULONG subByte;
+      ULONG firstNibble;
+      ULONG subId;
+
+      subByte = (errorCode >> 24) & 0xFFUL;
+      firstNibble = (subByte >> 4) & 0xFUL;
+      if (firstNibble > 3UL) {
+          subId = subByte - 0x80UL;
+      } else {
+          subId = subByte;
+      }
+
+      switch (subId) {
+      case 0x01UL: return "exec.library";
+      case 0x02UL: return "graphics.library";
+      case 0x03UL: return "layers.library";
+      case 0x04UL: return "intuition.library";
+      case 0x05UL: return "math*.library";
+      case 0x07UL: return "dos.library";
+      case 0x08UL: return "ram.library";
+      case 0x09UL: return "icon.library";
+      case 0x0AUL: return "expansion.library";
+      case 0x0BUL: return "diskfont.library";
+      case 0x0CUL: return "utility.library";
+      case 0x10UL: return "audio.device";
+      case 0x11UL: return "console.device";
+      case 0x12UL: return "gameport.device";
+      case 0x13UL: return "keyboard.device";
+      case 0x14UL: return "trackdisk.device";
+      case 0x15UL: return "timer.device";
+      case 0x20UL: return "cia.resource";
+      case 0x21UL: return "disk.resource";
+      case 0x22UL: return "misc.resource";
+      case 0x30UL: return "bootstrap";
+      case 0x31UL: return "workbench";
+      case 0x32UL: return "diskcopy";
+      case 0x33UL: return "gadtools.library";
+      case 0x3EUL: return "mmu.library";
+      default:
+          return NULL;
+      }
+  }
+
+  /*
+   * True 680x0 hardware exceptions only (ACPU_* in exec/alerts.i).
+   * Library alerts such as 0x81000004 share a low specific byte but are not CPU traps.
+   */
+  static BOOL IsTrueCpuException(ULONG errorCode)
+  {
+      ULONG lowByte;
+
+      /* Must have no general-error or object field in bits 16-31 */
+      if ((errorCode & 0x00FFFF00UL) != 0UL) {
+          return FALSE;
+      }
+
+      /* Deadend CPU: 0x80000002 .. 0x8000001F, FPU 0x30-0x3F, etc. */
+      if ((errorCode & 0xFF000000UL) == 0x80000000UL) {
+          return TRUE;
+      }
+
+      /* Recovery CPU: 0x00000001 .. 0x0000001F (no subsystem byte) */
+      if ((errorCode & AT_DEADEND) != 0UL) {
+          return FALSE;
+      }
+      if ((errorCode & 0xFF000000UL) != 0UL) {
+          return FALSE;
+      }
+
+      lowByte = errorCode & 0xFFUL;
+      if (lowByte == 0UL) {
+          return FALSE;
+      }
+      if (lowByte <= 0x1FUL) {
+          return TRUE;
+      }
+      if (lowByte >= 0x30UL && lowByte <= 0x3FUL) {
+          return TRUE;
+      }
+
+      return FALSE;
+  }
+
+  static const char *ResolveReportingSubsystem(ULONG errorCode)
+  {
+      ULONG subBase;
+      const char *name;
+
+      if (errorCode == 0UL || errorCode == (ULONG)-1) {
+          return NULL;
+      }
+
+      if (IsTrueCpuException(errorCode)) {
+          return "680x0 CPU";
+      }
+
+      subBase = errorCode & COMP_MASK_SUBSYS;
+      if (subBase != 0UL) {
+          name = LookupAlertPart(subBase, compositeSubsystem);
+          if (name != NULL) {
+              return name;
+          }
+      }
+
+      return LookupRomSubsystemName(errorCode);
+  }
+
+  static BOOL CompositeHasParts(ULONG errorCode, const char **subsystem,
+      const char **general, const char **object)
+  {
+      ULONG genVal;
+      ULONG objVal;
+      int parts;
+
+      *subsystem = NULL;
+      *general = NULL;
+      *object = NULL;
+      parts = 0;
+
+      *subsystem = ResolveReportingSubsystem(errorCode);
+      if (*subsystem != NULL && IsTrueCpuException(errorCode)) {
+          /* CPU path is not a library subsystem for composite part counting */
+          *subsystem = NULL;
+      }
+
+      genVal = errorCode & COMP_MASK_GENERAL;
+      if (genVal != 0UL) {
+          *general = LookupAlertPart(genVal, compositeGeneral);
+      }
+
+      objVal = errorCode & COMP_MASK_OBJECT;
+      if (objVal != 0UL) {
+          *object = LookupAlertPart(objVal, compositeObject);
+      }
+
+      if (*subsystem != NULL) {
+          parts++;
+      }
+      if (*general != NULL) {
+          parts++;
+      }
+      if (*object != NULL) {
+          parts++;
+      }
+
+      if (parts == 0) {
+          return FALSE;
+      }
+
+      return TRUE;
+  }
+
+  static void AppendString(char *buf, ULONG bufSize, const char *text)
+  {
+      ULONG len;
+
+      if (buf == NULL || text == NULL || bufSize == 0UL) {
+          return;
+      }
+
+      len = InsightStrLen(buf);
+      if (len >= bufSize - 1UL) {
+          return;
+      }
+
+      Strncpy(buf + len, text, bufSize - len);
+  }
+
+  static struct ErrorInfo *BuildCompositeErrorInfo(ULONG errorCode)
+  {
+      const char *subsystem;
+      const char *general;
+      const char *object;
+      const char *primary;
+      const char *alertType;
+      char *description;
+      char *insight;
+      struct ErrorInfo *result;
+      ULONG descSize;
+      ULONG insightSize;
+
+      if (errorCode == 0UL || errorCode == (ULONG)-1) {
+          return NULL;
+      }
+
+      if (IsTrueCpuException(errorCode)) {
+          return NULL;
+      }
+
+      if (!CompositeHasParts(errorCode, &subsystem, &general, &object)) {
+          return NULL;
+      }
+
+      if (subsystem == NULL) {
+          subsystem = ResolveReportingSubsystem(errorCode);
+      }
+
+      descSize = 192UL;
+      insightSize = 512UL;
+
+      description = (char *)AllocMem(descSize, MEMF_ANY);
+      if (description == NULL) {
+          return NULL;
+      }
+      description[0] = '\0';
+
+      insight = (char *)AllocMem(insightSize, MEMF_ANY);
+      if (insight == NULL) {
+          FreeMem(description, descSize);
+          return NULL;
+      }
+      insight[0] = '\0';
+
+      /* "<subsystem>: <general> (<object>)", dropping parts that are absent or repeat the subsystem */
+      if (general != NULL) {
+          primary = general;
+      } else if (object != NULL &&
+                 (subsystem == NULL || Stricmp((STRPTR)object, (STRPTR)subsystem) != 0)) {
+          primary = object;
+      } else {
+          primary = NULL;
+      }
+
+      if (subsystem != NULL && primary != NULL) {
+          SNPrintf(description, descSize, "%s: %s", subsystem, primary);
+      } else if (subsystem != NULL) {
+          SNPrintf(description, descSize, "%s alert", subsystem);
+      } else if (primary != NULL) {
+          SNPrintf(description, descSize, "%s", primary);
+      }
+
+      if (general != NULL && object != NULL &&
+          (subsystem == NULL || Stricmp((STRPTR)object, (STRPTR)subsystem) != 0)) {
+          AppendString(description, descSize, " (");
+          AppendString(description, descSize, object);
+          AppendString(description, descSize, ")");
+      }
+
+      if ((errorCode & AT_DEADEND) != 0UL) {
+          alertType = "dead-end";
+      } else {
+          alertType = "recoverable";
+      }
+
+      SNPrintf(insight, insightSize, "(%s) ", alertType);
+
+      if (general != NULL) {
+          AppendString(insight, insightSize, general);
+          AppendString(insight, insightSize, ". ");
+      }
+      if (object != NULL) {
+          AppendString(insight, insightSize, "Related component: ");
+          AppendString(insight, insightSize, object);
+          AppendString(insight, insightSize, ". ");
+      }
+
+      result = (struct ErrorInfo *)AllocMem(sizeof(struct ErrorInfo), MEMF_ANY);
+      if (result == NULL) {
+          FreeMem(description, descSize);
+          FreeMem(insight, insightSize);
+          return NULL;
+      }
+
+      result->code = errorCode;
+      result->description = description;
+      result->insight = insight;
+      result->descAllocSize = descSize;
+      result->insightAllocSize = insightSize;
+
+      return result;
+  }
   
   /*
-  * Look up error code in the table using binary search
-  * The table must be sorted by error code for this to work correctly
+  * Look up error code in the table with a linear scan. The table is grouped
+  * by subsystem rather than strictly sorted (e.g. the 0x80000000 CPU block
+  * follows 0xBE000012), so a binary search misses valid entries.
   */
  struct ErrorInfo* GainInsight(ULONG errorCode)
  {
-     ULONG left;
-     ULONG right;
      ULONG mid;
      ULONG tableSize;
      struct ErrorInfo *expandedError;
@@ -763,55 +1187,45 @@
      /* Exclude the end marker (0xFFFFFFFF) from search */
      tableSize = ERROR_TABLE_SIZE - 1;
      
-     /* Binary search */
-     left = 0;
-     right = tableSize - 1;
-     
-     while (left <= right) {
-         mid = left + ((right - left) / 2);
-         
+     for (mid = 0; mid < tableSize; mid++) {
          if (errorTable[mid].code == errorCode) {
              /* Match found! */
              
              /* Allocate fresh memory for the expanded error info */
-             expandedError = (struct ErrorInfo *)malloc(sizeof(struct ErrorInfo));
+             expandedError = (struct ErrorInfo *)AllocMem(sizeof(struct ErrorInfo), MEMF_ANY);
              if (expandedError == NULL) {
-                 /* Memory allocation failed - return NULL */
                  return NULL;
              }
+
+             expandedError->code = 0;
+             expandedError->description = NULL;
+             expandedError->insight = NULL;
+             expandedError->descAllocSize = 0;
+             expandedError->insightAllocSize = 0;
              
              /* Expand the explanation */
              expandedExplanation = ExpandExplanation(errorTable[mid].insight);
              if (expandedExplanation == NULL) {
-                 /* Expansion failed - free allocated memory and return NULL */
-                 free(expandedError);
+                 FreeMem(expandedError, sizeof(struct ErrorInfo));
                  return NULL;
              }
              
-             /* Allocate fresh memory for the expanded explanation string */
-             expandedError->insight = strdup(expandedExplanation);
+             expandedError->insight = InsightDupString(expandedExplanation);
              if (expandedError->insight == NULL) {
-                 /* String allocation failed - free allocated memory and return NULL */
-                 free(expandedError);
+                 FreeMem(expandedError, sizeof(struct ErrorInfo));
                  return NULL;
              }
+             expandedError->insightAllocSize = InsightStrLen(expandedExplanation) + 1;
              
-             /* Copy the other fields (these are static strings, so just copy pointers) */
              expandedError->code = errorTable[mid].code;
              expandedError->description = errorTable[mid].description;
              
              return expandedError;
-         } else if (errorTable[mid].code < errorCode) {
-             /* Search in the right half */
-             left = mid + 1;
-         } else {
-             /* Search in the left half */
-             right = mid - 1;
          }
      }
-     
-     /* Return NULL if not found */
-     return NULL;
+
+     /* No exact AN_* row: decode AG_/AO_/subsystem fields (AlertFF / ShowGuru model) */
+     return BuildCompositeErrorInfo(errorCode);
  }
   
   /*
@@ -821,13 +1235,13 @@
   VOID FreeErrorInfo(struct ErrorInfo *errorInfo)
   {
       if (errorInfo != NULL) {
-          /* Free the dynamically allocated explanation string */
-          if (errorInfo->insight != NULL) {
-              free((void *)errorInfo->insight);
+          if (errorInfo->insight != NULL && errorInfo->insightAllocSize > 0) {
+              FreeMem((APTR)errorInfo->insight, errorInfo->insightAllocSize);
           }
-          
-          /* Free the error info structure itself */
-          free(errorInfo);
+          if (errorInfo->description != NULL && errorInfo->descAllocSize > 0) {
+              FreeMem((APTR)errorInfo->description, errorInfo->descAllocSize);
+          }
+          FreeMem((APTR)errorInfo, sizeof(struct ErrorInfo));
       }
   }
   
@@ -843,10 +1257,10 @@
     STRPTR expanded;
     const char *start_of_name;
 
-    memset(expandedBuffer, 0, sizeof(expandedBuffer));
+    InsightZeroMem(expandedBuffer, sizeof(expandedBuffer));
 
     while (*src && (dst - expandedBuffer) < sizeof(expandedBuffer) - 1) {
-        if (strncmp(src, "TOK_", 4) == 0) {
+        if (Strnicmp(src, "TOK_", 4) == 0) {
             token_len = 0;
             start_of_name = src + 4;
             
@@ -866,7 +1280,7 @@
             if (token_len == 0) {
                 // Not a valid token, just copy the "TOK_" prefix and continue
                 if ((dst - expandedBuffer) + 4 < sizeof(expandedBuffer) - 1) {
-                    memcpy(dst, "TOK_", 4);
+                    CopyMem("TOK_", dst, 4);
                     dst += 4;
                 }
                 continue;
@@ -876,17 +1290,19 @@
             expanded = LookupToken(token_name);
             if (expanded) {
                 // Copy expanded string and update destination pointer
-                size_t exp_len = strlen(expanded);
+                ULONG exp_len;
+
+                exp_len = InsightStrLen(expanded);
                 if ((dst - expandedBuffer) + exp_len < sizeof(expandedBuffer) - 1) {
-                    memcpy(dst, expanded, exp_len);
+                    CopyMem(expanded, dst, exp_len);
                     dst += exp_len;
                 }
             } else {
                 // Token not found, copy original token string
                 if ((dst - expandedBuffer) + 4 + token_len < sizeof(expandedBuffer) - 1) {
-                    memcpy(dst, "TOK_", 4);
+                    CopyMem("TOK_", dst, 4);
                     dst += 4;
-                    memcpy(dst, token_name, token_len);
+                    CopyMem(token_name, dst, token_len);
                     dst += token_len;
                 }
             }
@@ -945,7 +1361,7 @@
       int i;
       
       for (i = 0; tokenTable[i].name != NULL; i++) {
-          if (strcmp(tokenTable[i].name, tokenName) == 0) {
+          if (Stricmp((STRPTR)tokenTable[i].name, (STRPTR)tokenName) == 0) {
               return tokenTable[i].value;
           }
       }

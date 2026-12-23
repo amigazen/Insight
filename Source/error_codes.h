@@ -36,12 +36,15 @@
 #define ERROR_CODES_H
 
 #include <exec/types.h>
+#include <proto/utility.h>
 
 /* Structure to hold error code information */
 struct ErrorInfo {
     ULONG code;
     STRPTR description;
     STRPTR insight;
+    ULONG descAllocSize;    /* AllocMem size for description; 0 if static */
+    ULONG insightAllocSize; /* AllocMem size for insight; 0 if static */
 };
 
 /* Comprehensive error lookup table */
@@ -51,6 +54,8 @@ extern struct ErrorInfo errorTable[];
 extern const ULONG ERROR_TABLE_SIZE;
 
 /* Function declarations */
+ULONG InsightStrLen(CONST_STRPTR s);
+VOID InsightZeroMem(APTR ptr, ULONG size);
 struct ErrorInfo* GainInsight(ULONG errorCode);
 STRPTR ExpandExplanation(STRPTR compressedExplanation);
 VOID FreeErrorInfo(struct ErrorInfo *errorInfo);

@@ -1,0 +1,273 @@
+*
+* insight_bootmod.a - "insight.rescue" reset-proof startup module
+*
+* After NewAlertHook 40.4: a RomTag on KickTagPtr runs early in every boot.
+* When exec holds an alert from before the reset (LastAlert[0] = number,
+* LastAlert[1] = task), the crashed task's structure is usually still in
+* RAM, since a reset does not clear memory. The module copies its name and,
+* for a shell command, the command name into the rescue record, before the
+* booting system reuses that memory. Insight reads the record afterwards;
+* it is the only way to name a task that ran for too short a time to be in
+* the journal's last snapshot.
+*
+* When Insight itself reboots from its requester it captures the names
+* while the task is still alive and leaves them as "pending"; the module
+* then only promotes them, since LastAlert is not set on that path.
+*
+* The code lives in KickMem memory, so it must be position independent:
+* Insight copies _InsightBootModule.._InsightBootModuleEnd into a MEMF_KICK
+* block and calls BootFixup (at offset 0) on the copy, which fills in the
+* RomTag's absolute pointers and the rescue record address. There are no
+* relocations between the two labels.
+*
+
+        section text,code
+
+        xdef    _InsightBootModule
+        xdef    _InsightBootModuleEnd
+
+* struct InsightRescue (insight_boot.h)
+RS_Magic        equ     0
+RS_Version      equ     4
+RS_Boots        equ     8
+RS_AlertNum     equ     12
+RS_AlertTask    equ     16
+RS_Source       equ     20
+RS_PendingAlert equ     24
+RS_PendingTask  equ     28
+RS_TaskName     equ     32
+RS_Command      equ     64
+RS_PendingName  equ     128
+RS_NAMELEN      equ     32
+RS_CMDLEN       equ     64
+RESCUE_MAGIC    equ     $49525343       ; "IRSC"
+
+RESCUE_SOURCE_BOOT      equ     1
+RESCUE_SOURCE_INSIGHT   equ     2
+
+* exec / dos structure offsets
+EB_LastAlert    equ     514
+LN_TYPE         equ     8
+LN_NAME         equ     10
+NT_TASK         equ     1
+NT_PROCESS      equ     13
+PR_CLI          equ     172
+CLI_CommandName equ     16
+CLI_Module      equ     60
+
+_LVOTypeOfMem   equ     -534
+
+* struct Resident (exec/resident.i)
+RTC_MATCHWORD   equ     $4AFC
+RTF_COLDSTART   equ     1
+RT_MATCHTAG     equ     2
+RT_ENDSKIP      equ     6
+RT_NAME         equ     14
+RT_IDSTRING     equ     18
+RT_INIT         equ     22
+
+        cnop    0,4
+_InsightBootModule:
+
+* Called once by Insight on the copy: a0 = rescue record. Returns d0 = RomTag.
+BootFixup:
+        lea     RescuePtr(pc),a1
+        move.l  a0,(a1)
+        lea     RomTag(pc),a0
+        move.l  a0,RT_MATCHTAG(a0)
+        lea     _InsightBootModuleEnd(pc),a1
+        move.l  a1,RT_ENDSKIP(a0)
+        lea     ModName(pc),a1
+        move.l  a1,RT_NAME(a0)
+        lea     ModId(pc),a1
+        move.l  a1,RT_IDSTRING(a0)
+        lea     BootInit(pc),a1
+        move.l  a1,RT_INIT(a0)
+        move.l  a0,d0
+        rts
+
+        cnop    0,4
+RomTag:
+        dc.w    RTC_MATCHWORD
+        dc.l    0                       ; rt_MatchTag  (BootFixup)
+        dc.l    0                       ; rt_EndSkip   (BootFixup)
+        dc.b    RTF_COLDSTART           ; rt_Flags
+        dc.b    1                       ; rt_Version
+        dc.b    0                       ; rt_Type
+        dc.b    100                     ; rt_Pri: before most COLDSTART modules allocate
+        dc.l    0                       ; rt_Name      (BootFixup)
+        dc.l    0                       ; rt_IdString  (BootFixup)
+        dc.l    0                       ; rt_Init      (BootFixup)
+
+        cnop    0,4
+RescuePtr:
+        dc.l    0
+
+* exec InitResident(): a6 = SysBase. Registers other than d0/d1/a0/a1 kept.
+BootInit:
+        movem.l d2-d4/a2-a4/a6,-(sp)
+        move.l  $4,a6
+        move.l  RescuePtr(pc),d0
+        beq     biDone
+        move.l  d0,a4
+        cmp.l   #RESCUE_MAGIC,RS_Magic(a4)
+        bne     biDone
+
+        addq.l  #1,RS_Boots(a4)
+        clr.l   RS_AlertNum(a4)
+        clr.l   RS_AlertTask(a4)
+        clr.l   RS_Source(a4)
+        clr.b   RS_TaskName(a4)
+        clr.b   RS_Command(a4)
+
+        move.l  RS_PendingAlert(a4),d2
+        beq.s   biFromExec
+
+* Insight captured the names just before ColdReboot()
+        move.l  d2,RS_AlertNum(a4)
+        move.l  RS_PendingTask(a4),RS_AlertTask(a4)
+        lea     RS_PendingName(a4),a0   ; name + command, contiguous
+        lea     RS_TaskName(a4),a1
+        move.w  #RS_NAMELEN+RS_CMDLEN-1,d0
+biCopyPending:
+        move.b  (a0)+,(a1)+
+        dbf     d0,biCopyPending
+        moveq   #RESCUE_SOURCE_INSIGHT,d0
+        move.l  d0,RS_Source(a4)
+        clr.l   RS_PendingAlert(a4)
+        clr.l   RS_PendingTask(a4)
+        bra     biDone
+
+* Alert carried over the reset by exec
+biFromExec:
+        move.l  EB_LastAlert(a6),d2
+        beq     biDone
+        moveq   #-1,d0
+        cmp.l   d0,d2
+        beq     biDone
+        move.l  EB_LastAlert+4(a6),d3
+        move.l  d2,RS_AlertNum(a4)
+        move.l  d3,RS_AlertTask(a4)
+        tst.l   d3
+        beq     biDone
+        btst    #0,d3
+        bne     biDone
+        move.l  d3,a1
+        bsr     Readable
+        beq     biDone
+        move.l  d3,a2
+        move.b  LN_TYPE(a2),d4
+        cmp.b   #NT_TASK,d4
+        beq.s   biIsTask
+        cmp.b   #NT_PROCESS,d4
+        bne     biDone
+biIsTask:
+        move.l  LN_NAME(a2),a1
+        lea     RS_TaskName(a4),a3
+        moveq   #RS_NAMELEN-2,d0
+        bsr     CopyName
+
+        cmp.b   #NT_PROCESS,d4
+        bne.s   biNamed
+        move.l  PR_CLI(a2),d0
+        beq.s   biNamed
+        lsl.l   #2,d0
+        move.l  d0,a3
+        move.l  a3,a1
+        bsr     Readable
+        beq.s   biNamed
+        tst.l   CLI_Module(a3)          ; no command running
+        beq.s   biNamed
+        move.l  CLI_CommandName(a3),d0
+        beq.s   biNamed
+        lsl.l   #2,d0
+        move.l  d0,a1
+        bsr     Readable
+        beq.s   biNamed
+        moveq   #0,d0
+        move.b  (a1)+,d0                ; BSTR length
+        beq.s   biNamed
+        cmp.w   #RS_CMDLEN-1,d0
+        bls.s   biCmdLen
+        moveq   #RS_CMDLEN-1,d0
+biCmdLen:
+        subq.w  #1,d0
+        lea     RS_Command(a4),a3
+        bsr     CopyName
+
+biNamed:
+        tst.b   RS_TaskName(a4)
+        bne.s   biFound
+        tst.b   RS_Command(a4)
+        beq.s   biDone
+biFound:
+        moveq   #RESCUE_SOURCE_BOOT,d0
+        move.l  d0,RS_Source(a4)
+
+biDone:
+        movem.l (sp)+,d2-d4/a2-a4/a6
+        moveq   #0,d0
+        rts
+
+*
+* Copy up to d0+1 characters from a1 to a3 and terminate. Stops at NUL or
+* at a control character: the memory has been reused and the rest is not
+* a name, so a name that does not start printable is dropped entirely.
+* Trashes d0/d1/a1/a3.
+*
+CopyName:
+        clr.b   (a3)
+        move.l  a1,d1
+        beq.s   cnEnd
+        bsr.s   Readable
+        beq.s   cnEnd
+cnLoop:
+        move.b  (a1)+,d1
+        beq.s   cnEnd
+        cmp.b   #32,d1
+        bcs.s   cnEnd
+        cmp.b   #127,d1
+        beq.s   cnEnd
+        move.b  d1,(a3)+
+        clr.b   (a3)
+        dbf     d0,cnLoop
+cnEnd:
+        rts
+
+*
+* a1 = address. Returns Z clear (bne) when it is RAM or Kickstart ROM.
+* Preserves everything but d1.
+*
+Readable:
+        movem.l d0/a0-a1,-(sp)
+        jsr     _LVOTypeOfMem(a6)
+        tst.l   d0
+        bne.s   rdYes
+        move.l  8(sp),d1
+        cmp.l   #$F80000,d1
+        bcs.s   rdExtRom
+        cmp.l   #$1000000,d1
+        bcs.s   rdYes
+rdExtRom:
+        cmp.l   #$E00000,d1
+        bcs.s   rdNo
+        cmp.l   #$E80000,d1
+        bcs.s   rdYes
+rdNo:
+        movem.l (sp)+,d0/a0-a1
+        moveq   #0,d1
+        rts
+rdYes:
+        movem.l (sp)+,d0/a0-a1
+        moveq   #1,d1
+        rts
+
+ModName:
+        dc.b    'insight.rescue',0
+ModId:
+        dc.b    'insight.rescue 1.0 (21.12.2026)',13,10,0
+
+        cnop    0,4
+_InsightBootModuleEnd:
+
+        end

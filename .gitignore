@@ -1,6 +1,8 @@
 *.o
 *_debug*
 output.txt
-
+*.uaem
 Source/Insight
 Source/Insight_debug
+*.log
+*.tmp
