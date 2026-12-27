@@ -155,7 +155,7 @@ struct ClassLibrary *RequesterBase = NULL;
 /* Reaction class handles */
 Class *RequesterClass = NULL;
 
-const char verstag[] = "$VER: Insight 47.7 (6/4/2026)\n";
+const char verstag[] = "$VER: Insight 47.8 (27.12.2026)\n";
 const char stack_cookie[] = "$STACK: 8192\n";
 long oslibversion  = 47L; 
 

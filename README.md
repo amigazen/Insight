@@ -15,6 +15,9 @@ Insight automatically detects and analyzes Guru Meditation errors from the Amiga
 - **User-Friendly Interface** - Reaction-based requester.class GUI with clear error dialogs
 - **Command-Line Support** - Manual error code analysis and testing
 - **Guru Mode** - Become a _guru_ by studying random errors from the database
+- **Resident Mode** - Remembers task names across a reset, so the crashed program can be named afterwards
+- **Alert Requester** - Optionally shows alerts and CPU exceptions in a requester, as they happen
+- **Stacktrace** - Shows where the program failed when SegTracker is running, down to the source line
 
 ## Operating Modes
 
@@ -30,15 +33,49 @@ You can also run Insight from the command line with various options:
 
 ```bash
 # Basic Usage
-Insight [ERROR/K=code] [GURU/S]
+Insight [ERROR/K=code] [GURU/S] [RESIDENT/S] [ALERTPATCH/S] [RELEASEJOURNAL/S]
 
 # Parameters
 ERROR=0xXXXXXXXX  # Analyze a specific error code
 GURU              # Show a random error
+RESIDENT          # Start the resident, or stop it if it is already running
+ALERTPATCH        # With RESIDENT: show alerts in a requester
+RELEASEJOURNAL    # Free the memory Insight keeps across a reset
 
 # Examples
 Insight ERROR=0x80000004
 Insight GURU
+Insight RESIDENT ALERTPATCH
+```
+
+### Resident Mode
+`Insight RESIDENT` stays in memory and records the names of running tasks every 5 seconds, in memory that survives a reset. It also installs a small startup module that reads the crashed task's name and command early in the next boot. The next time you run Insight, it can name the program that crashed. Nothing survives switching the machine off.
+
+Run `Insight RESIDENT` again to stop it. To free the memory it leaves behind for the next reset, stop the resident and then run `Insight RELEASEJOURNAL`.
+
+### Alert Requester
+`Insight RESIDENT ALERTPATCH` also shows alerts in a requester as they happen, including CPU exceptions such as an illegal instruction:
+
+- A recoverable alert has a **Continue** button
+- A dead-end alert has **Reboot** and **Suspend** buttons. Suspend leaves the failed task stopped so that you can save your work elsewhere
+
+The requester shows the error code, task, stack use and the Insight for the error. The normal system alert still appears where a requester would not be safe: graphics, layers and intuition alerts, dead-end exec alerts, and failures in interrupts or while multitasking is disabled.
+
+### Location and Stacktrace
+If [SegTracker](https://aminet.net/package/dev/debug/SegTracker) is running, the requester also shows where the alert came from and which functions led there, as file name, hunk and offset.
+
+With SegTracker 47 or later started with its `LOADSYMBOLS` option, source file names and line numbers are shown instead. The program must be compiled with line debug information (`DEBUG=LINE` in SAS/C), linked without stripping it, and loaded after SegTracker was started.
+
+### ToolTypes
+`RESIDENT`, `ALERTPATCH` and `RELEASEJOURNAL` also work as ToolTypes in the Insight icon. An icon with the `RESIDENT` ToolType only starts or stops the resident; it does not show the last alert. To do both at startup, put two copies of Insight in `SYS:WBStartup/` under different names, only one of them with the ToolType.
+
+### TestAlert
+`TestAlert` deliberately causes an alert, for testing. **Save your work first.** Run it from the Shell:
+
+```bash
+TestAlert 01000009  # Raise a recoverable alert
+TestAlert 80000003  # Raise a dead-end alert
+TestAlert TRAP 4    # Cause a real CPU exception: 3-8, A or B
 ```
 
 ## Error Categories
@@ -64,8 +101,8 @@ Insight provides comprehensive coverage of Amiga system errors:
 ```bash
 # Using SMakefile
 cd Source/
-smake Insight
-smake install ;Will copy Insight to the SDK/Tools drawer in the project directory
+smake         ;Will build Insight and TestAlert
+smake install ;Will copy both to the SDK/Tools drawer in the project directory
 ```
 
 ## Installation
@@ -74,6 +111,28 @@ smake install ;Will copy Insight to the SDK/Tools drawer in the project director
 2. Place in `SYS:WBStartup/` or your preferred location. If installed in WBStartup, it will run on boot, doing nothing unless there was a LastAlert from the previous session crashing
 
 ## ChangeLog
+
+### Version 47.8 (27.12.2026)
+
+- Added RESIDENT mode, which records task names across a reset so the crashed program can be named
+- Added ALERTPATCH option to show alerts and CPU exceptions in a requester
+- Added location and stacktrace when SegTracker is running, with source lines if it has loaded symbols
+- Added RELEASEJOURNAL option to free the memory kept across a reset
+- Added RESIDENT, ALERTPATCH and RELEASEJOURNAL ToolTypes
+- Added decoding of alert codes that are not in the database, from their subsystem, general and specific parts
+- Added TestAlert command to raise test alerts and CPU exceptions
+- Task name and address are now shown on one line
+- Fixed the task address being read from the wrong LastAlert entry
+- Fixed some error codes in the database not being found
+
+### Version 47.7 (6.4.2026)
+
+- Added lookup of the task name if the task is still running
+
+### Version 47.6 (14.3.2026)
+
+- Added MMU library error codes
+- Added and changed some codes to reflect AmigaOS 3.2 changes to alert codes
 
 ### Version 47.5 (1.2.2026)
 

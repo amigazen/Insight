@@ -2,8 +2,10 @@
 # 
 # Guru app command line options:
 #   ERROR/K               - Show error code and description
-#   TEST/S                - Test mode: show random error from database instead of checking SysBase
-#   VERBOSE/S             - Show console debugging output even when no error is detected
+#   GURU/S                - Show a random error from the database
+#   RESIDENT/S            - Start the resident, or stop it if it is running
+#   ALERTPATCH/S          - With RESIDENT: show alerts in a requester
+#   RELEASEJOURNAL/S      - Free the memory that survives a reset
 #
 
 # Program names
@@ -96,6 +98,8 @@ clean:
 install:
 	@echo "Releasing Insight to /SDK/Tools/Insight..."
 	@copy $(GURU_PROGRAM) to /SDK/Tools/$(GURU_PROGRAM) CLONE
+	@echo "Releasing TestAlert to /SDK/Tools/TestAlert..."
+	@copy $(UNITTEST_PROGRAM) to /SDK/Tools/TestAlert CLONE
 
 # Dependencies
 error_codes.o: error_codes.c error_codes.h

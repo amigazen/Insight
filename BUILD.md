@@ -9,9 +9,9 @@
 ```bash
 ; Using SMakefile
 cd Source/
-smake Insight
+smake ; Will build Insight and unittest/TestAlert
 
-smake install ; Will copy Insight to the SDK/Tools drawer in the project directory
+smake install ; Will copy Insight and TestAlert to the SDK/Tools drawer in the project directory
 
 smake clean ; Will clean the local project folder of build artifacts
 ```

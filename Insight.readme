@@ -2,7 +2,7 @@
   Uploader:     toolkit@amigazen.com
   Author:       amigazen project
   Type:         util/misc
-  Version:      47.7
+  Version:      47.8
   Architecture: m68k-amigaos >= 3.2
   Distribution: Aminet
   Kurz:         Guru Meditation Fehlerprüfer mit umfassender Fehlerdatenbank
@@ -17,9 +17,23 @@
   - Comprehensive database of Guru Meditation error codes
   - Detailed error descriptions and troubleshooting insights
   - Command-line mode: Look up specific error codes
+  - Resident mode: remembers task names across a reset, so the program that
+    crashed can be named afterwards
+  - Optional requester for alerts and CPU exceptions as they happen
+  - Location and stacktrace when SegTracker is running
+
+  New in 47.8:
+  - Added RESIDENT, ALERTPATCH and RELEASEJOURNAL options and ToolTypes
+  - Added location and stacktrace, with source lines if SegTracker has them
+  - Added decoding of alert codes that are not in the database
+  - Added TestAlert command to raise test alerts and CPU exceptions
+  - Fixed the task address being read from the wrong LastAlert entry
+  - Fixed some error codes in the database not being found
 
   Requirements:
   - AmigaOS 3.2 or higher (requires requester.class for error dialogs)
+  - Optional: SegTracker (Aminet dev/debug) for location and stacktrace.
+    Source lines need version 47 or later, started with LOADSYMBOLS
 
   Usage:
   
@@ -57,6 +71,34 @@
   This displays a random error from the database in a requester dialog. Useful
   for testing the interface and exploring the error database.
 
+  Resident mode:
+    Insight RESIDENT
+
+  Stays in memory and records the names of running tasks in memory that
+  survives a reset. After a crash, Insight can then name the program that
+  caused it. Run the same command again to stop it.
+
+    Insight RESIDENT ALERTPATCH
+
+  Also shows alerts and CPU exceptions in a requester as they happen.
+  Recoverable alerts can be continued. Dead-end alerts offer Reboot or
+  Suspend. The normal system alert still appears where a requester would not
+  be safe, such as graphics, layers, intuition and dead-end exec alerts.
+
+    Insight RELEASEJOURNAL
+
+  Frees the memory kept across a reset. Stop the resident first.
+
+  These options also work as ToolTypes in the Insight icon. An icon with the
+  RESIDENT ToolType only starts or stops the resident; use a second copy
+  without it to show the last alert at startup.
+
+  TestAlert:
+  Deliberately causes an alert, for testing. Save your work first. Run it
+  from the Shell:
+    TestAlert 01000009    Raise a recoverable alert
+    TestAlert TRAP 4      Cause a real CPU exception (3-8, A or B)
+
   Examples:
   - Check for system errors:
     Insight
@@ -64,7 +106,7 @@
 
   - Look up a specific error:
     Insight ERROR=8000000B
-    → Displays information about "Illegal instruction" error
+    → Displays information about the "Line 1111 Emulator" error
 
   - Test the error dialog:
     Insight GURU
@@ -76,12 +118,10 @@
 
   How It Works:
   Insight reads the LastAlert array from the ExecBase structure (SysBase).
-  The LastAlert array contains the last 4 system alert codes:
+  Insight uses the first two entries of the LastAlert array:
   
   - LastAlert[0]: The most recent alert code (error code)
-  - LastAlert[1]: Additional error information
-  - LastAlert[2]: More error context
-  - LastAlert[3]: Task ID that caused the error
+  - LastAlert[1]: Address of the task that caused the error
 
   Insight first checks memory at address 0x0100 (where some systems store
   error data), and if that's empty, falls back to reading SysBase->LastAlert[0].
